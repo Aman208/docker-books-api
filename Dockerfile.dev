@@ -1,0 +1,67 @@
+# ─────────────────────────────────────────────────────────────
+#  Stage 1 — dependency install
+#  Use full node image so npm has all tools it needs
+# ─────────────────────────────────────────────────────────────
+FROM node:20-alpine AS deps
+
+# Set working directory inside the image
+WORKDIR /app
+
+# Copy ONLY package files first
+# This is the key caching trick:
+# If package.json hasn't changed, npm install is cached
+# and skipped on the next build — saves minutes
+COPY package*.json ./
+
+# Install only production dependencies
+# --omit=dev skips devDependencies (nodemon, jest, etc.)
+RUN npm install --omit=dev
+
+
+# ─────────────────────────────────────────────────────────────
+#  Stage 2 — runtime
+#  Starts FRESH from a clean alpine image
+#  Only copies what is needed to run the app
+# ─────────────────────────────────────────────────────────────
+FROM node:20-alpine AS runtime
+
+# Add metadata labels to the image
+LABEL maintainer="learning-docker"
+LABEL version="1.0.0"
+LABEL description="Books REST API — Node.js Docker example"
+
+# Set working directory
+WORKDIR /app
+
+# Create a non-root user and group for security
+# Running as root inside a container is a security risk
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
+# Copy node_modules from the deps stage (not from your host machine)
+COPY --from=deps /app/node_modules ./node_modules
+
+# Copy application source code
+COPY src ./src
+COPY package.json ./
+
+# Set environment variables baked into the image
+# Can be overridden at runtime via docker run -e or docker-compose env
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV HOST=0.0.0.0
+
+# Switch to non-root user — all subsequent commands run as appuser
+USER appuser
+
+# Document which port the app listens on
+# This does NOT open the port — that happens at docker run -p
+EXPOSE 3000
+
+# Health check — Docker daemon pings this every 30s
+# If it fails 3 times, container is marked unhealthy
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -qO- http://localhost:3000/health || exit 1
+
+# The main process — becomes PID 1 inside the container
+# Use exec form [""] not shell form "" — handles SIGTERM correctly
+ENTRYPOINT ["node", "src/server.js"]
